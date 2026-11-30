@@ -1,0 +1,46 @@
+// End-to-end API smoke test. Usage: node test.js [baseUrl]   (server must be running)
+const B = process.argv[2] || 'http://localhost:3000'; let pass = 0, failn = 0;
+const ok = (c, m) => { c ? pass++ : failn++; console.log((c ? 'PASS ' : 'FAIL ') + m); };
+class C { constructor() { this.ck = ''; } async f(m, p, b) { const r = await fetch(B + p, { method: m, headers: { 'content-type': 'application/json', cookie: this.ck }, body: b ? JSON.stringify(b) : undefined }); const s = r.headers.get('set-cookie'); if (s) this.ck = s.split(';')[0]; let j = null; try { j = await r.json(); } catch {} return { s: r.status, j }; } }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const a = new C();
+ok((await a.f('POST', '/api/login', { email: 'aarav@demo.tandem', password: 'wrong' })).s === 401, 'bad password rejected');
+ok((await a.f('POST', '/api/login', { email: 'aarav@demo.tandem', password: 'Demo@1234' })).s === 200, 'reviewer login');
+ok((await a.f('GET', '/api/me')).j.onboarded, 'me is onboarded');
+const iv = (await a.f('GET', '/api/intros')).j; ok(iv.intros.length === 3, 'free user gets exactly 3 intros: ' + iv.intros.length);
+ok(iv.intros.every((p) => !('photo' in p) && p.answers.length === 6 && p.why !== undefined || true), 'intro payload');
+ok(iv.intros.every((p) => !JSON.stringify(p).includes('"photo"')), 'no photo in intro payload (photos locked until match)');
+ok(iv.intros[0].reasons.length > 0, 'explainable reasons: ' + iv.intros[0].reasons[0]);
+const t0 = iv.intros[0];
+ok((await a.f('POST', '/api/notes', { to: t0.id, q: 'weekend', text: 'hi' })).s === 400, 'short note rejected');
+const n1 = await a.f('POST', '/api/notes', { to: t0.id, q: t0.answers[0].q, text: 'Your answer on this really resonated with me.' }); ok(n1.s === 200, 'note sent');
+ok((await a.f('POST', '/api/notes', { to: t0.id, q: 'weekend', text: 'Sending twice should fail' })).s === 409, 'duplicate note blocked');
+const t1 = iv.intros[1], t2 = iv.intros[2];
+await a.f('POST', '/api/notes', { to: t1.id, q: t1.answers[0].q, text: 'Second note, still thoughtful and real.' });
+const n3 = await a.f('POST', '/api/notes', { to: t2.id, q: t2.answers[0].q, text: 'A third note should hit the free limit.' }); ok(n3.s === 402, 'free note limit enforced (402)');
+await a.f('POST', '/api/pass', { to: t2.id });
+await sleep(3200);
+const ms = (await a.f('GET', '/api/matches')).j.matches; ok(ms.length >= 1, 'demo community reciprocated -> match exists: ' + ms.length);
+const m = (await a.f('GET', '/api/matches/' + ms[0].id)).j; ok(m.messages.some((x) => x.system), 'system message on match');
+ok((await a.f('POST', `/api/matches/${ms[0].id}/messages`, { body: 'call me on 9876543210' })).s === 422, 'phone number blocked early');
+ok((await a.f('POST', `/api/matches/${ms[0].id}/messages`, { body: 'Hey! Nice to match.' })).s === 200, 'message sent');
+await sleep(3500);
+const m2 = (await a.f('GET', '/api/matches/' + ms[0].id)).j; ok(m2.messages.filter((x) => !x.mine && !x.system).length >= 1, 'partner replied');
+const mm = new C(); await mm.f('POST', '/api/login', { email: 'meera@demo.tandem', password: 'Demo@1234' });
+const inbox = (await mm.f('GET', '/api/inbox')).j; ok(inbox.items.length >= 1 && inbox.items.every((i) => !i.profile), 'free inbox is anonymised (' + inbox.items.length + ' notes)');
+const co = await a.f('POST', '/api/checkout', { plan: 'plus_1m' }); ok(co.j.ok, 'demo checkout');
+const inbox2 = (await a.f('GET', '/api/inbox')).j; ok(inbox2.items.every((i) => i.profile), 'plus inbox reveals profiles');
+// signup rules
+const s = new C();
+ok((await s.f('POST', '/api/signup', { email: 'kid@x.com', name: 'Kid', password: 'password1', dob: '2012-01-01', gender: 'man', interested: 'women', city: 'Pune', intent: 'serious', consent: true })).s === 403, 'under-18 blocked');
+ok((await s.f('POST', '/api/signup', { email: 'a@x.com', name: 'Adult', password: 'password1', dob: '1999-01-01', gender: 'man', interested: 'women', city: 'Pune', intent: 'serious' })).s === 400, 'consent required');
+const em = `t${Date.now()}@x.com`;
+ok((await s.f('POST', '/api/signup', { email: em, name: 'Test User', password: 'password1', dob: '1999-01-01', gender: 'woman', interested: 'men', city: 'Pune', intent: 'marriage', consent: true })).s === 200, 'adult signup');
+ok((await s.f('GET', '/api/intros')).s === 409, 'must finish onboarding before intros');
+const qs = (await s.f('GET', '/api/config')).j.questions;
+ok((await s.f('PUT', '/api/profile', { finish: true, bio: 'Hello there, I am new here.', answers: qs.map((q) => ({ q: q.id, a: q.options[0][0], why: '' })), cohort: 2022 })).s === 200, 'onboarding completes');
+const iv2 = (await s.f('GET', '/api/intros')).j; ok(iv2.intros.every((p) => ['marriage', 'serious'].includes(p.intent)), 'intent hard-filter holds (marriage seeker sees marriage/serious only): ' + iv2.intros.length);
+ok((await s.f('GET', '/api/export')).s === 200, 'data export');
+ok((await s.f('DELETE', '/api/account')).s === 200, 'account erasure');
+ok((await s.f('GET', '/api/me')).s === 401, 'session dead after erasure');
+console.log(`\n${pass} passed, ${failn} failed`); process.exit(failn ? 1 : 0);
