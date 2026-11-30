@@ -1,0 +1,10 @@
+{
+  "name": "tandem",
+  "version": "1.0.0",
+  "description": "Tandem - slow, intent-first dating for people early in their careers. Zero npm dependencies.",
+  "main": "server.js",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node server.js", "seed": "node seed.js", "test": "node test.js" },
+  "license": "MIT"
+}
